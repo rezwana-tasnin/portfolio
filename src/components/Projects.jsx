@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 
 const GITHUB_USER = 'rezwana-tasnin';
@@ -24,12 +24,152 @@ function mapRepo(repo) {
     tech: [...new Set(tech)],
     href: repo.html_url,
     stars: repo.stargazers_count,
+    owner: repo.owner?.login || GITHUB_USER,
+    name: repo.name,
+    branch: repo.default_branch || 'main',
   };
+}
+
+function extractFirstMarkdownImage(markdown) {
+  if (!markdown) return null;
+
+  const mdMatch = markdown.match(
+    /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/,
+  );
+  if (mdMatch?.[1]) return mdMatch[1].trim();
+
+  const htmlMatch = markdown.match(/<img[^>]+src=["']([^"']+)["']/i);
+  if (htmlMatch?.[1]) return htmlMatch[1].trim();
+
+  return null;
+}
+
+function resolveReadmeImage(src, owner, repo, branch) {
+  if (!src) return null;
+
+  const cleaned = src.trim().replace(/^<|>$/g, '');
+  if (/^https?:\/\//i.test(cleaned)) return cleaned;
+  if (cleaned.startsWith('//')) return `https:${cleaned}`;
+
+  const path = cleaned.replace(/^\.\//, '').replace(/^\//, '');
+  return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${path}`;
+}
+
+async function fetchReadmePreview(project, signal) {
+  const candidates = ['README.md', 'readme.md', 'Readme.md'];
+
+  for (const file of candidates) {
+    const url = `https://raw.githubusercontent.com/${project.owner}/${project.name}/${project.branch}/${file}`;
+    try {
+      const res = await fetch(url, { signal });
+      if (!res.ok) continue;
+      const markdown = await res.text();
+      const src = extractFirstMarkdownImage(markdown);
+      const resolved = resolveReadmeImage(
+        src,
+        project.owner,
+        project.name,
+        project.branch,
+      );
+      if (resolved) return resolved;
+      return null;
+    } catch (err) {
+      if (err.name === 'AbortError') throw err;
+    }
+  }
+
+  return null;
+}
+
+function ProjectCard({ project, index, previewUrl }) {
+  const [imageReady, setImageReady] = useState(false);
+
+  useEffect(() => {
+    if (!previewUrl) {
+      setImageReady(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const img = new Image();
+
+    function settle() {
+      if (cancelled) return;
+      setImageReady(img.naturalWidth > 0);
+    }
+
+    img.onload = settle;
+    img.onerror = () => {
+      if (!cancelled) setImageReady(false);
+    };
+    img.src = previewUrl;
+
+    if (img.complete) settle();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [previewUrl]);
+
+  return (
+    <motion.a
+      href={project.href}
+      target="_blank"
+      rel="noreferrer"
+      initial={{ opacity: 0, y: 16 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true }}
+      transition={{ duration: 0.4, delay: Math.min(index * 0.05, 0.35) }}
+      className={`group relative flex flex-col border border-ink/10 bg-blush/40 overflow-hidden hover:border-rose-deep/50 hover:shadow-[0_18px_40px_-28px_rgba(42,28,34,0.45)] transition-[border-color,box-shadow,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-deep min-h-[11rem]${imageReady ? ' is-preview-ready' : ''}`}
+    >
+      <div className="project-preview-expand">
+        <div className="min-h-0 overflow-hidden">
+          <div className="relative h-40 bg-blush-mid/60">
+            {previewUrl && (
+              <img
+                src={previewUrl}
+                alt=""
+                decoding="async"
+                className="project-preview-image absolute inset-0 size-full object-cover object-top"
+              />
+            )}
+            <div className="project-preview-fade" aria-hidden="true" />
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col flex-1 p-5 md:p-6">
+        <span className="font-display text-rose-deep text-sm tabular-nums mb-3">
+          {String(index + 1).padStart(2, '0')}
+        </span>
+        <h3 className="font-display text-xl text-ink tracking-tight mb-2 group-hover:text-rose-deep transition-colors duration-300">
+          {project.title}
+        </h3>
+        <p className="text-ink-soft font-light text-sm leading-relaxed mb-4 line-clamp-3 flex-1">
+          {project.description}
+        </p>
+        <div className="flex items-end justify-between gap-3 mt-auto">
+          {project.tech.length > 0 ? (
+            <p className="text-[11px] tracking-wide text-ink-soft/80 line-clamp-1">
+              {project.tech.join(' · ')}
+            </p>
+          ) : (
+            <span />
+          )}
+          <span className="text-xs text-ink font-medium tracking-wide shrink-0 opacity-60 group-hover:opacity-100 transition-opacity duration-300">
+            View →
+          </span>
+        </div>
+      </div>
+    </motion.a>
+  );
 }
 
 export default function Projects() {
   const [projects, setProjects] = useState([]);
   const [status, setStatus] = useState('loading');
+  const [previews, setPreviews] = useState({});
+  const previewCache = useRef(new Map());
 
   useEffect(() => {
     const controller = new AbortController();
@@ -66,6 +206,54 @@ export default function Projects() {
     loadRepos();
     return () => controller.abort();
   }, []);
+
+  const loadPreview = useCallback(async (project, signal) => {
+    if (previewCache.current.has(project.id)) {
+      return previewCache.current.get(project.id);
+    }
+
+    const url = await fetchReadmePreview(project, signal);
+    previewCache.current.set(project.id, url);
+    return url;
+  }, []);
+
+  useEffect(() => {
+    if (status !== 'ready' || projects.length === 0) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    async function prefetchPreviews() {
+      const entries = await Promise.all(
+        projects.map(async (project) => {
+          try {
+            const url = await loadPreview(project, controller.signal);
+            return [project.id, url];
+          } catch (err) {
+            if (err.name === 'AbortError') return null;
+            return [project.id, null];
+          }
+        }),
+      );
+
+      if (cancelled) return;
+
+      const next = {};
+      for (const entry of entries) {
+        if (!entry) continue;
+        const [id, url] = entry;
+        if (url) next[id] = url;
+      }
+      setPreviews(next);
+    }
+
+    prefetchPreviews();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [status, projects, loadPreview]);
 
   return (
     <section id="projects" className="bg-cream">
@@ -111,39 +299,12 @@ export default function Projects() {
         {status === 'ready' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-5">
             {projects.map((project, idx) => (
-              <motion.a
+              <ProjectCard
                 key={project.id}
-                href={project.href}
-                target="_blank"
-                rel="noreferrer"
-                initial={{ opacity: 0, y: 16 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ duration: 0.4, delay: Math.min(idx * 0.05, 0.35) }}
-                className="group flex flex-col border border-ink/10 bg-blush/40 p-5 md:p-6 hover:border-rose-deep/50 transition-colors duration-300 min-h-[11rem]"
-              >
-                <span className="font-display text-rose-deep text-sm tabular-nums mb-3">
-                  {String(idx + 1).padStart(2, '0')}
-                </span>
-                <h3 className="font-display text-xl text-ink tracking-tight mb-2 group-hover:text-rose-deep transition-colors duration-300">
-                  {project.title}
-                </h3>
-                <p className="text-ink-soft font-light text-sm leading-relaxed mb-4 line-clamp-3 flex-1">
-                  {project.description}
-                </p>
-                <div className="flex items-end justify-between gap-3 mt-auto">
-                  {project.tech.length > 0 ? (
-                    <p className="text-[11px] tracking-wide text-ink-soft/80 line-clamp-1">
-                      {project.tech.join(' · ')}
-                    </p>
-                  ) : (
-                    <span />
-                  )}
-                  <span className="text-xs text-ink font-medium tracking-wide shrink-0 opacity-60 group-hover:opacity-100 transition-opacity duration-300">
-                    View →
-                  </span>
-                </div>
-              </motion.a>
+                project={project}
+                index={idx}
+                previewUrl={previews[project.id] || null}
+              />
             ))}
           </div>
         )}

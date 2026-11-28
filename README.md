@@ -1,16 +1,53 @@
-# React + Vite
+# Rezwana Tasnin — Portfolio
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Personal portfolio site for **Rezwana Tasnin**, Full Stack Developer based in Dhaka.
 
-Currently, two official plugins are available:
+![Portfolio hero](./docs/screenshots/00-hero.png)
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Features
 
-## React Compiler
+- Clean single-page layout: About, Skills, Projects, Education, Contact
+- Light / dark theme with system preference and saved choice
+- Smooth scroll, hover states, and scroll-in motion
+- Live GitHub projects loaded from the API
+- README image preview on project hover — the first image in each repo’s README expands smoothly
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+![Projects hover preview](./docs/screenshots/01-projects-hover.png)
 
-## Expanding the Oxlint configuration
+## Tech stack
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+- React 19 + Vite
+- Tailwind CSS 4
+- Framer Motion
+- GitHub REST API
+
+## Run locally
+
+```bash
+npm install
+npm run dev
+```
+
+Open the local URL Vite prints (usually `http://localhost:5173`).
+
+```bash
+npm run build    # production build
+npm run preview  # preview the build
+```
+
+## Project structure
+
+```
+src/
+  components/   Hero, Skills, Projects, Education, Contact, Navbar
+  hooks/        useTheme
+  assets/       portrait and static images
+docs/
+  screenshots/  README previews
+```
+
+## Contact
+
+- Email: [rezwanatasnin@gmail.com](mailto:rezwanatasnin@gmail.com)
+- GitHub: [rezwana-tasnin](https://github.com/rezwana-tasnin)
+- LinkedIn: [rezwanatasnin](https://linkedin.com/in/rezwanatasnin)
