@@ -55,30 +55,46 @@ function resolveReadmeImage(src, owner, repo, branch) {
   return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${path}`;
 }
 
-async function fetchReadmePreview(project, signal) {
-  const candidates = ['README.md', 'readme.md', 'Readme.md'];
+async function fetchReadmeMarkdown(project, signal) {
+  // Prefer GitHub API — raw.githubusercontent.com can serve stale README for a few minutes after push
+  try {
+    const apiRes = await fetch(
+      `https://api.github.com/repos/${project.owner}/${project.name}/readme`,
+      {
+        signal,
+        headers: {
+          Accept: 'application/vnd.github.raw+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      },
+    );
+    if (apiRes.ok) return apiRes.text();
+  } catch (err) {
+    if (err.name === 'AbortError') throw err;
+  }
 
+  const candidates = ['README.md', 'readme.md', 'Readme.md'];
   for (const file of candidates) {
-    const url = `https://raw.githubusercontent.com/${project.owner}/${project.name}/${project.branch}/${file}`;
     try {
-      const res = await fetch(url, { signal });
-      if (!res.ok) continue;
-      const markdown = await res.text();
-      const src = extractFirstMarkdownImage(markdown);
-      const resolved = resolveReadmeImage(
-        src,
-        project.owner,
-        project.name,
-        project.branch,
+      const res = await fetch(
+        `https://raw.githubusercontent.com/${project.owner}/${project.name}/${project.branch}/${file}`,
+        { signal },
       );
-      if (resolved) return resolved;
-      return null;
+      if (res.ok) return res.text();
     } catch (err) {
       if (err.name === 'AbortError') throw err;
     }
   }
 
   return null;
+}
+
+async function fetchReadmePreview(project, signal) {
+  const markdown = await fetchReadmeMarkdown(project, signal);
+  if (!markdown) return null;
+
+  const src = extractFirstMarkdownImage(markdown);
+  return resolveReadmeImage(src, project.owner, project.name, project.branch);
 }
 
 function ProjectCard({ project, index, previewUrl }) {
