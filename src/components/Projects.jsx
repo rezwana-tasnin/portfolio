@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 
 const GITHUB_USER = 'rezwana-tasnin';
 const REPOS_URL = `https://api.github.com/users/${GITHUB_USER}/repos?per_page=100&sort=updated`;
+const REPOS_CACHE_KEY = `gh-repos-cache:${GITHUB_USER}`;
 
 function formatTitle(name) {
   return name
@@ -27,6 +28,7 @@ function mapRepo(repo) {
     owner: repo.owner?.login || GITHUB_USER,
     name: repo.name,
     branch: repo.default_branch || 'main',
+    updatedAt: repo.updated_at || repo.pushed_at || '',
   };
 }
 
@@ -55,31 +57,24 @@ function resolveReadmeImage(src, owner, repo, branch) {
   return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${path}`;
 }
 
+/** README via CDN only — never hits api.github.com rate limits. */
 async function fetchReadmeMarkdown(project, signal) {
-  // Prefer GitHub API — raw.githubusercontent.com can serve stale README for a few minutes after push
-  try {
-    const apiRes = await fetch(
-      `https://api.github.com/repos/${project.owner}/${project.name}/readme`,
-      {
-        signal,
-        headers: {
-          Accept: 'application/vnd.github.raw+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-        },
-      },
+  const bust = encodeURIComponent(project.updatedAt || '1');
+  const files = ['README.md', 'readme.md', 'Readme.md'];
+  const urls = [];
+
+  for (const file of files) {
+    urls.push(
+      `https://cdn.jsdelivr.net/gh/${project.owner}/${project.name}@${project.branch}/${file}`,
     );
-    if (apiRes.ok) return apiRes.text();
-  } catch (err) {
-    if (err.name === 'AbortError') throw err;
+    urls.push(
+      `https://raw.githubusercontent.com/${project.owner}/${project.name}/${project.branch}/${file}?v=${bust}`,
+    );
   }
 
-  const candidates = ['README.md', 'readme.md', 'Readme.md'];
-  for (const file of candidates) {
+  for (const url of urls) {
     try {
-      const res = await fetch(
-        `https://raw.githubusercontent.com/${project.owner}/${project.name}/${project.branch}/${file}`,
-        { signal },
-      );
+      const res = await fetch(url, { signal });
       if (res.ok) return res.text();
     } catch (err) {
       if (err.name === 'AbortError') throw err;
@@ -97,8 +92,35 @@ async function fetchReadmePreview(project, signal) {
   return resolveReadmeImage(src, project.owner, project.name, project.branch);
 }
 
-function ProjectCard({ project, index, previewUrl }) {
+function readReposCache() {
+  try {
+    const raw = localStorage.getItem(REPOS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed?.repos)) return null;
+    return parsed.repos;
+  } catch {
+    return null;
+  }
+}
+
+function writeReposCache(repos) {
+  try {
+    localStorage.setItem(
+      REPOS_CACHE_KEY,
+      JSON.stringify({ savedAt: Date.now(), repos }),
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function ProjectCard({ project, index }) {
+  const [previewUrl, setPreviewUrl] = useState(null);
   const [imageReady, setImageReady] = useState(false);
+  const cardRef = useRef(null);
+  const loadingRef = useRef(false);
+  const cacheRef = useRef(null);
 
   useEffect(() => {
     if (!previewUrl) {
@@ -127,8 +149,58 @@ function ProjectCard({ project, index, previewUrl }) {
     };
   }, [previewUrl]);
 
+  useEffect(() => {
+    if (loadingRef.current || cacheRef.current !== null) return undefined;
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    async function load() {
+      loadingRef.current = true;
+      try {
+        const url = await fetchReadmePreview(project, controller.signal);
+        if (cancelled) return;
+        cacheRef.current = url;
+        if (url) setPreviewUrl(url);
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+      } finally {
+        loadingRef.current = false;
+      }
+    }
+
+    // Load when card is near viewport — CDN only, not GitHub API
+    const node = cardRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      load();
+      return () => {
+        cancelled = true;
+        controller.abort();
+      };
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          load();
+        }
+      },
+      { rootMargin: '200px' },
+    );
+
+    observer.observe(node);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      observer.disconnect();
+    };
+  }, [project]);
+
   return (
     <motion.a
+      ref={cardRef}
       href={project.href}
       target="_blank"
       rel="noreferrer"
@@ -184,8 +256,6 @@ function ProjectCard({ project, index, previewUrl }) {
 export default function Projects() {
   const [projects, setProjects] = useState([]);
   const [status, setStatus] = useState('loading');
-  const [previews, setPreviews] = useState({});
-  const previewCache = useRef(new Map());
 
   useEffect(() => {
     const controller = new AbortController();
@@ -197,6 +267,17 @@ export default function Projects() {
           signal: controller.signal,
           headers: { Accept: 'application/vnd.github+json' },
         });
+
+        if (res.status === 403 || res.status === 429) {
+          const cached = readReposCache();
+          if (cached?.length) {
+            setProjects(cached);
+            setStatus('ready');
+            return;
+          }
+          setStatus('rate_limited');
+          return;
+        }
 
         if (!res.ok) throw new Error(`GitHub ${res.status}`);
 
@@ -211,10 +292,17 @@ export default function Projects() {
           })
           .map(mapRepo);
 
+        writeReposCache(mapped);
         setProjects(mapped);
         setStatus(mapped.length ? 'ready' : 'empty');
       } catch (err) {
         if (err.name === 'AbortError') return;
+        const cached = readReposCache();
+        if (cached?.length) {
+          setProjects(cached);
+          setStatus('ready');
+          return;
+        }
         setStatus('error');
       }
     }
@@ -222,54 +310,6 @@ export default function Projects() {
     loadRepos();
     return () => controller.abort();
   }, []);
-
-  const loadPreview = useCallback(async (project, signal) => {
-    if (previewCache.current.has(project.id)) {
-      return previewCache.current.get(project.id);
-    }
-
-    const url = await fetchReadmePreview(project, signal);
-    previewCache.current.set(project.id, url);
-    return url;
-  }, []);
-
-  useEffect(() => {
-    if (status !== 'ready' || projects.length === 0) return;
-
-    const controller = new AbortController();
-    let cancelled = false;
-
-    async function prefetchPreviews() {
-      const entries = await Promise.all(
-        projects.map(async (project) => {
-          try {
-            const url = await loadPreview(project, controller.signal);
-            return [project.id, url];
-          } catch (err) {
-            if (err.name === 'AbortError') return null;
-            return [project.id, null];
-          }
-        }),
-      );
-
-      if (cancelled) return;
-
-      const next = {};
-      for (const entry of entries) {
-        if (!entry) continue;
-        const [id, url] = entry;
-        if (url) next[id] = url;
-      }
-      setPreviews(next);
-    }
-
-    prefetchPreviews();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [status, projects, loadPreview]);
 
   return (
     <section id="projects" className="bg-cream">
@@ -289,6 +329,21 @@ export default function Projects() {
         {status === 'loading' && (
           <p className="text-ink-soft text-sm font-light border-t border-ink/10 py-10">
             Loading projects…
+          </p>
+        )}
+
+        {status === 'rate_limited' && (
+          <p className="text-ink-soft text-sm font-light border-t border-ink/10 py-10">
+            GitHub API rate limit reached. Wait about an hour, then refresh — or{' '}
+            <a
+              href={`https://github.com/${GITHUB_USER}`}
+              target="_blank"
+              rel="noreferrer"
+              className="text-ink border-b border-ink/30 hover:text-rose-deep hover:border-rose-deep transition-colors"
+            >
+              view projects on GitHub
+            </a>
+            .
           </p>
         )}
 
@@ -315,12 +370,7 @@ export default function Projects() {
         {status === 'ready' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-5">
             {projects.map((project, idx) => (
-              <ProjectCard
-                key={project.id}
-                project={project}
-                index={idx}
-                previewUrl={previews[project.id] || null}
-              />
+              <ProjectCard key={project.id} project={project} index={idx} />
             ))}
           </div>
         )}
